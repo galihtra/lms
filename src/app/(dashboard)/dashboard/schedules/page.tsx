@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { motion } from "framer-motion"
+
 import { Calendar as CalendarIcon, Clock, MapPin, Video, ChevronLeft, ChevronRight } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -136,11 +136,10 @@ export default function SchedulesPage() {
                 const isOnline = event.location?.toLowerCase().includes('zoom') || event.location?.toLowerCase().includes('teams') || event.location?.toLowerCase().includes('meet')
                 
                 return (
-                  <motion.div
+                  <div
                     key={event.id}
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.3, delay: index * 0.1 }}
+                    className="animate-in fade-in slide-in-from-right-4 duration-300"
+                    style={{ animationDelay: `${index * 100}ms`, animationFillMode: 'backwards' }}
                   >
                     <Card className="border-border/50 bg-card/60 backdrop-blur-xl hover:border-primary/50 transition-all group overflow-hidden">
                       <CardHeader className="p-4 pb-0 flex flex-row items-center justify-between">
@@ -174,7 +173,7 @@ export default function SchedulesPage() {
                         </div>
                       </CardContent>
                     </Card>
-                  </motion.div>
+                  </div>
                 )
               })
             )}

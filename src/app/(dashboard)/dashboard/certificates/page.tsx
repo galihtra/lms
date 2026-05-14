@@ -1,7 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
-import { motion } from "framer-motion"
+import { useEffect, useState, useMemo } from "react"
 import { Award, Download, Search, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -30,10 +29,10 @@ export default function CertificatesPage() {
     fetchCerts()
   }, [profile])
 
-  const filteredCerts = certificates.filter(c => {
+  const filteredCerts = useMemo(() => certificates.filter(c => {
     const title = c.enrollment?.training?.title || ''
     return title.toLowerCase().includes(searchQuery.toLowerCase())
-  })
+  }), [certificates, searchQuery])
 
   if (loading) {
     return (
@@ -81,11 +80,10 @@ export default function CertificatesPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
           {filteredCerts.map((cert, index) => (
-            <motion.div
+            <div
               key={cert.id}
-              initial={{ opacity: 0, scale: 0.9 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.4, delay: index * 0.1 }}
+              className="animate-in fade-in zoom-in-95 duration-300"
+              style={{ animationDelay: `${index * 100}ms`, animationFillMode: 'backwards' }}
             >
               <Card className="group overflow-hidden border-border/50 bg-card/40 backdrop-blur-xl hover:border-primary/50 transition-all duration-500 hover:shadow-2xl hover:shadow-primary/10">
                 <div className="relative aspect-[1.414/1] overflow-hidden bg-muted m-4 rounded-xl border border-border/40">
@@ -122,7 +120,7 @@ export default function CertificatesPage() {
                   </div>
                 </CardFooter>
               </Card>
-            </motion.div>
+            </div>
           ))}
         </div>
       )}

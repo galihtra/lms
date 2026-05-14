@@ -1,9 +1,8 @@
 "use client"
 
-import { useEffect, useState } from "react"
-import { Users, BookOpen, CheckCircle, TrendingUp, ArrowUpRight, Download, Search } from "lucide-react"
+import { useEffect, useState, useMemo } from "react"
+import { Users, BookOpen, CheckCircle, TrendingUp, Search } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { supabase } from "@/lib/supabase"
@@ -24,19 +23,27 @@ export default function AdminAnalyticsPage() {
 
   useEffect(() => {
     const fetchAnalytics = async () => {
-      // Total users
-      const { count: userCount } = await supabase.from('profiles').select('*', { count: 'exact', head: true })
+      // Run ALL independent queries in parallel instead of sequentially
+      const [
+        { count: userCount },
+        { count: enrollCount },
+        { count: completedCount },
+        { data: attempts },
+        { data: trainingsData },
+        { data: allEnrollments },
+        { data: profiles }
+      ] = await Promise.all([
+        supabase.from('profiles').select('*', { count: 'exact', head: true }),
+        supabase.from('enrollments').select('*', { count: 'exact', head: true }),
+        supabase.from('enrollments').select('*', { count: 'exact', head: true }).eq('status', 'completed'),
+        supabase.from('quiz_attempts').select('score'),
+        supabase.from('trainings').select('id, title').eq('status', 'published'),
+        supabase.from('enrollments').select('training_id, user_id, progress, status'),
+        supabase.from('profiles').select('id, name, email, updated_at').eq('role', 'employee')
+      ])
 
-      // Total enrollments
-      const { count: enrollCount } = await supabase.from('enrollments').select('*', { count: 'exact', head: true })
-
-      // Completed enrollments
-      const { count: completedCount } = await supabase.from('enrollments').select('*', { count: 'exact', head: true }).eq('status', 'completed')
-
+      // Stats
       const completionRate = enrollCount && enrollCount > 0 ? Math.round(((completedCount || 0) / enrollCount) * 100) : 0
-
-      // Avg quiz score
-      const { data: attempts } = await supabase.from('quiz_attempts').select('score')
       const avgScore = attempts && attempts.length > 0
         ? Math.round(attempts.reduce((s, a) => s + a.score, 0) / attempts.length)
         : 0
@@ -48,47 +55,48 @@ export default function AdminAnalyticsPage() {
         avgQuizScore: avgScore
       })
 
-      // Top trainings
-      const { data: trainingsData } = await supabase
-        .from('trainings')
-        .select('id, title')
-        .eq('status', 'published')
+      // Compute top trainings from the bulk enrollment data (no N+1 queries!)
+      if (trainingsData && allEnrollments) {
+        const enrollByTraining = new Map<string, { total: number; completed: number }>()
+        for (const e of allEnrollments) {
+          const existing = enrollByTraining.get(e.training_id) || { total: 0, completed: 0 }
+          existing.total++
+          if (e.status === 'completed') existing.completed++
+          enrollByTraining.set(e.training_id, existing)
+        }
 
-      if (trainingsData) {
-        const trainingStats = await Promise.all(trainingsData.map(async (t) => {
-          const { count: totalEnroll } = await supabase.from('enrollments').select('*', { count: 'exact', head: true }).eq('training_id', t.id)
-          const { count: completedEnroll } = await supabase.from('enrollments').select('*', { count: 'exact', head: true }).eq('training_id', t.id).eq('status', 'completed')
+        const trainingStats = trainingsData.map(t => {
+          const data = enrollByTraining.get(t.id) || { total: 0, completed: 0 }
           return {
             title: t.title,
-            enrollments: totalEnroll || 0,
-            completionRate: totalEnroll && totalEnroll > 0 ? Math.round(((completedEnroll || 0) / totalEnroll) * 100) : 0
+            enrollments: data.total,
+            completionRate: data.total > 0 ? Math.round((data.completed / data.total) * 100) : 0
           }
-        }))
-
+        })
         setTopTrainings(trainingStats.sort((a, b) => b.enrollments - a.enrollments).slice(0, 5))
       }
 
-      // Learner performance
-      const { data: profiles } = await supabase.from('profiles').select('id, name, email, updated_at').eq('role', 'employee')
+      // Compute learner performance from bulk data (no N+1 queries!)
+      if (profiles && allEnrollments) {
+        const enrollByUser = new Map<string, number[]>()
+        for (const e of allEnrollments) {
+          const existing = enrollByUser.get(e.user_id) || []
+          existing.push(e.progress)
+          enrollByUser.set(e.user_id, existing)
+        }
 
-      if (profiles) {
-        const learnerData = await Promise.all(profiles.map(async (p) => {
-          const { data: enrollments } = await supabase
-            .from('enrollments')
-            .select('progress')
-            .eq('user_id', p.id)
-          
-          const avgProgress = enrollments && enrollments.length > 0
-            ? Math.round(enrollments.reduce((s, e) => s + e.progress, 0) / enrollments.length)
+        const learnerData: LearnerRow[] = profiles.map(p => {
+          const progresses = enrollByUser.get(p.id) || []
+          const avgProgress = progresses.length > 0
+            ? Math.round(progresses.reduce((s, v) => s + v, 0) / progresses.length)
             : 0
-
           return {
             name: p.name,
             email: p.email,
             progress: avgProgress,
             lastActive: new Date(p.updated_at).toLocaleDateString('en', { day: 'numeric', month: 'short' })
           }
-        }))
+        })
         setLearners(learnerData)
       }
 
@@ -105,9 +113,12 @@ export default function AdminAnalyticsPage() {
     { label: "Avg. Quiz Score", value: stats.avgQuizScore > 0 ? `${stats.avgQuizScore}%` : 'N/A', icon: TrendingUp, color: "text-rose-500" }
   ]
 
-  const filteredLearners = learners.filter(l =>
-    l.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    l.email.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredLearners = useMemo(() => 
+    learners.filter(l =>
+      l.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      l.email.toLowerCase().includes(searchQuery.toLowerCase())
+    ),
+    [learners, searchQuery]
   )
 
   if (loading) {

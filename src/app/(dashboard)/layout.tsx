@@ -11,6 +11,7 @@ import {
   LayoutDashboard, 
   LogOut, 
   Menu,
+  FileText,
   Settings, 
   Shield,
   User,
@@ -47,6 +48,7 @@ const userNavItems = [
 const adminNavItems = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/dashboard/admin/trainings", label: "Manage Trainings", icon: BookOpen },
+  { href: "/dashboard/admin/materials", label: "Manage Materials", icon: FileText },
   { href: "/dashboard/admin/users", label: "Manage Users", icon: Users },
   { href: "/dashboard/admin/quizzes", label: "Manage Quizzes", icon: Shield },
   { href: "/dashboard/admin/analytics", label: "Analytics", icon: Settings },

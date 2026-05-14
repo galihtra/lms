@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, useMemo } from "react"
 import Link from "next/link"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { BookOpen, CheckCircle, Clock, TrendingUp, ArrowRight } from "lucide-react"
@@ -12,53 +12,61 @@ export default function DashboardPage() {
   const { profile } = useAuthStore()
   const [enrollments, setEnrollments] = useState<Enrollment[]>([])
   const [schedules, setSchedules] = useState<Schedule[]>([])
-  const [stats, setStats] = useState({ inProgress: 0, completed: 0, avgScore: 0 })
+  const [avgScore, setAvgScore] = useState(0)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     if (!profile) return
 
     const fetchData = async () => {
-      // Fetch enrollments with training info
-      const { data: enrollData } = await supabase
-        .from('enrollments')
-        .select('*, training:trainings(*)')
-        .eq('user_id', profile.id)
-        .order('enrolled_at', { ascending: false })
+      // Run ALL queries in parallel
+      const [enrollResult, attemptsResult, schedResult] = await Promise.all([
+        supabase
+          .from('enrollments')
+          .select('*, training:trainings(title, category)')
+          .eq('user_id', profile.id)
+          .order('enrolled_at', { ascending: false }),
+        supabase
+          .from('quiz_attempts')
+          .select('score')
+          .eq('user_id', profile.id)
+          .eq('status', 'passed'),
+        supabase
+          .from('schedules')
+          .select('*, training:trainings(title, category)')
+          .gte('start_time', new Date().toISOString())
+          .order('start_time', { ascending: true })
+          .limit(4)
+      ])
 
-      setEnrollments(enrollData || [])
+      setEnrollments(enrollResult.data || [])
+      setSchedules(schedResult.data || [])
 
-      // Calculate stats
-      const inProgress = (enrollData || []).filter(e => e.status === 'in_progress' || e.status === 'enrolled').length
-      const completed = (enrollData || []).filter(e => e.status === 'completed').length
+      const attempts = attemptsResult.data
+      setAvgScore(
+        attempts && attempts.length > 0
+          ? Math.round(attempts.reduce((sum, a) => sum + a.score, 0) / attempts.length)
+          : 0
+      )
 
-      // Fetch avg quiz score
-      const { data: attempts } = await supabase
-        .from('quiz_attempts')
-        .select('score')
-        .eq('user_id', profile.id)
-        .eq('status', 'passed')
-      
-      const avgScore = attempts && attempts.length > 0 
-        ? Math.round(attempts.reduce((sum, a) => sum + a.score, 0) / attempts.length)
-        : 0
-
-      setStats({ inProgress, completed, avgScore })
-
-      // Fetch upcoming schedules
-      const { data: schedData } = await supabase
-        .from('schedules')
-        .select('*, training:trainings(title, category)')
-        .gte('start_time', new Date().toISOString())
-        .order('start_time', { ascending: true })
-        .limit(4)
-
-      setSchedules(schedData || [])
       setLoading(false)
     }
 
     fetchData()
   }, [profile])
+
+  // Memoize computed values to avoid recalculating on re-renders
+  const stats = useMemo(() => ({
+    inProgress: enrollments.filter(e => e.status === 'in_progress' || e.status === 'enrolled').length,
+    completed: enrollments.filter(e => e.status === 'completed').length,
+    total: enrollments.length,
+    avgScore
+  }), [enrollments, avgScore])
+
+  const activeEnrollments = useMemo(() =>
+    enrollments.filter(e => e.status === 'in_progress' || e.status === 'enrolled'),
+    [enrollments]
+  )
 
   if (loading) {
     return (
@@ -72,8 +80,6 @@ export default function DashboardPage() {
       </div>
     )
   }
-
-  const activeEnrollments = enrollments.filter(e => e.status === 'in_progress' || e.status === 'enrolled')
 
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -110,7 +116,7 @@ export default function DashboardPage() {
             <BookOpen className="h-4 w-4 text-indigo-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{enrollments.length}</div>
+            <div className="text-2xl font-bold">{stats.total}</div>
             <p className="text-xs text-muted-foreground mt-1">All-time courses</p>
           </CardContent>
         </Card>

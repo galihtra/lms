@@ -1,15 +1,17 @@
 "use client"
 
-import { useState, useEffect } from "react"
-import { motion } from "framer-motion"
-import { Search, Filter, BookOpen, Clock, Star, ArrowRight, PlayCircle, CheckCircle2 } from "lucide-react"
+import { useState, useEffect, useMemo } from "react"
+import { Search, BookOpen, ArrowRight, PlayCircle, CheckCircle2 } from "lucide-react"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import Link from "next/link"
+import Image from "next/image"
 import { supabase, Training, Enrollment } from "@/lib/supabase"
 import { useAuthStore } from "@/store/auth-store"
+
+const PLACEHOLDER_IMG = 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=800&auto=format&fit=crop'
 
 export default function TrainingsPage() {
   const { profile } = useAuthStore()
@@ -21,41 +23,48 @@ export default function TrainingsPage() {
 
   useEffect(() => {
     const fetchData = async () => {
-      const { data: trainingsData } = await supabase
-        .from('trainings')
-        .select('*')
-        .eq('status', 'published')
-        .order('created_at', { ascending: false })
-      
-      setTrainings(trainingsData || [])
-
-      if (profile) {
-        const { data: enrollData } = await supabase
-          .from('enrollments')
+      // Parallel fetch
+      const [trainingsResult, enrollResult] = await Promise.all([
+        supabase
+          .from('trainings')
           .select('*')
-          .eq('user_id', profile.id)
-        
-        setEnrollments(enrollData || [])
-      }
-
+          .eq('status', 'published')
+          .order('created_at', { ascending: false }),
+        profile
+          ? supabase.from('enrollments').select('*').eq('user_id', profile.id)
+          : Promise.resolve({ data: [] })
+      ])
+      
+      setTrainings(trainingsResult.data || [])
+      setEnrollments(enrollResult.data || [])
       setLoading(false)
     }
 
     fetchData()
   }, [profile])
 
-  const categories = [...new Set(trainings.map(t => t.category).filter(Boolean))]
+  const categories = useMemo(() =>
+    [...new Set(trainings.map(t => t.category).filter(Boolean))],
+    [trainings]
+  )
 
-  const filteredTrainings = trainings.filter(t => {
-    const matchesSearch = t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (t.category || '').toLowerCase().includes(searchQuery.toLowerCase())
-    const matchesCategory = !selectedCategory || t.category === selectedCategory
-    return matchesSearch && matchesCategory
-  })
+  const enrollmentMap = useMemo(() => {
+    const map = new Map<string, Enrollment>()
+    for (const e of enrollments) {
+      map.set(e.training_id, e)
+    }
+    return map
+  }, [enrollments])
 
-  const getEnrollmentForTraining = (trainingId: string) => {
-    return enrollments.find(e => e.training_id === trainingId)
-  }
+  const filteredTrainings = useMemo(() =>
+    trainings.filter(t => {
+      const matchesSearch = t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (t.category || '').toLowerCase().includes(searchQuery.toLowerCase())
+      const matchesCategory = !selectedCategory || t.category === selectedCategory
+      return matchesSearch && matchesCategory
+    }),
+    [trainings, searchQuery, selectedCategory]
+  )
 
   if (loading) {
     return (
@@ -115,20 +124,22 @@ export default function TrainingsPage() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredTrainings.map((training, index) => {
-          const enrollment = getEnrollmentForTraining(training.id)
+          const enrollment = enrollmentMap.get(training.id)
           return (
-            <motion.div
+            <div
               key={training.id}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3, delay: index * 0.05 }}
+              className="animate-in fade-in slide-in-from-bottom-4 duration-300"
+              style={{ animationDelay: `${Math.min(index * 50, 300)}ms`, animationFillMode: 'backwards' }}
             >
               <Card className="group overflow-hidden border-border/50 bg-card/50 backdrop-blur-sm hover:border-primary/50 transition-all duration-300 flex flex-col h-full">
                 <div className="relative aspect-video overflow-hidden">
-                  <img 
-                    src={training.thumbnail_url || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=800&auto=format&fit=crop'} 
+                  <Image 
+                    src={training.thumbnail_url || PLACEHOLDER_IMG} 
                     alt={training.title}
-                    className="object-cover w-full h-full transition-transform duration-500 group-hover:scale-105"
+                    fill
+                    sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+                    className="object-cover transition-transform duration-500 group-hover:scale-105"
+                    loading={index < 3 ? "eager" : "lazy"}
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">
                     <PlayCircle className="h-12 w-12 text-white" />
@@ -173,7 +184,7 @@ export default function TrainingsPage() {
                   </div>
                 </CardFooter>
               </Card>
-            </motion.div>
+            </div>
           )
         })}
       </div>

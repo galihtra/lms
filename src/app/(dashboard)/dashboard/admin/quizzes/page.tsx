@@ -40,18 +40,12 @@ export default function AdminQuizzesPage() {
   const [savingQ, setSavingQ] = useState(false)
 
   const fetchData = async () => {
-    const { data: qData } = await supabase
-      .from('quizzes')
-      .select('*, training:trainings(id, title), questions(*)')
-      .order('created_at', { ascending: false })
-    setQuizzes(qData || [])
-
-    const { data: tData } = await supabase
-      .from('trainings')
-      .select('id, title')
-      .order('title')
-    setTrainings(tData || [])
-
+    const [quizzesResult, trainingsResult] = await Promise.all([
+      supabase.from('quizzes').select('*, training:trainings(id, title), questions(*)').order('created_at', { ascending: false }),
+      supabase.from('trainings').select('id, title').order('title')
+    ])
+    setQuizzes(quizzesResult.data || [])
+    setTrainings(trainingsResult.data || [])
     setLoading(false)
   }
 

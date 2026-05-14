@@ -1,9 +1,10 @@
 "use client"
 
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import { 
   ArrowLeft, Play, FileText, CheckCircle2, Clock, Globe, Users, Award, ChevronRight, ShieldCheck, Calendar, Loader2, X, BookOpen
 } from "lucide-react"
+import Image from "next/image"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -14,6 +15,27 @@ import { useParams, useRouter } from "next/navigation"
 import { supabase, Training, Material, Enrollment, Quiz } from "@/lib/supabase"
 import { useAuthStore } from "@/store/auth-store"
 import { toast } from "sonner"
+
+// Helper to persist/restore completed materials
+function getStorageKey(enrollmentId: string) {
+  return `lms_completed_materials_${enrollmentId}`
+}
+
+function loadCompletedMaterials(enrollmentId: string): Set<string> {
+  if (typeof window === 'undefined') return new Set()
+  try {
+    const raw = localStorage.getItem(getStorageKey(enrollmentId))
+    if (raw) return new Set(JSON.parse(raw))
+  } catch {}
+  return new Set()
+}
+
+function saveCompletedMaterials(enrollmentId: string, completed: Set<string>) {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem(getStorageKey(enrollmentId), JSON.stringify([...completed]))
+  } catch {}
+}
 
 export default function TrainingDetailPage() {
   const params = useParams()
@@ -35,41 +57,38 @@ export default function TrainingDetailPage() {
 
   useEffect(() => {
     const fetchData = async () => {
-      const { data: t } = await supabase
-        .from('trainings')
-        .select('*')
-        .eq('id', params.id)
-        .single()
-      setTraining(t)
+      // Run ALL queries in parallel for faster loading
+      const [trainingRes, materialsRes, quizzesRes, enrollCountRes, enrollmentRes] = await Promise.all([
+        supabase.from('trainings').select('*').eq('id', params.id).single(),
+        supabase.from('materials').select('*').eq('training_id', params.id).order('order_index', { ascending: true }),
+        supabase.from('quizzes').select('*, questions(*)').eq('training_id', params.id),
+        supabase.from('enrollments').select('*', { count: 'exact', head: true }).eq('training_id', params.id),
+        profile
+          ? supabase.from('enrollments').select('*').eq('training_id', params.id as string).eq('user_id', profile.id).maybeSingle()
+          : Promise.resolve({ data: null })
+      ])
 
-      const { data: m } = await supabase
-        .from('materials')
-        .select('*')
-        .eq('training_id', params.id)
-        .order('order_index', { ascending: true })
-      setMaterials(m || [])
+      setTraining(trainingRes.data)
+      setMaterials(materialsRes.data || [])
+      setQuizzes(quizzesRes.data || [])
+      setEnrollCount(enrollCountRes.count || 0)
 
-      const { data: q } = await supabase
-        .from('quizzes')
-        .select('*, questions(*)')
-        .eq('training_id', params.id)
-      setQuizzes(q || [])
+      const enrollData = enrollmentRes.data as Enrollment | null
+      setEnrollment(enrollData)
 
-      // Count total enrollments
-      const { count } = await supabase
-        .from('enrollments')
-        .select('*', { count: 'exact', head: true })
-        .eq('training_id', params.id)
-      setEnrollCount(count || 0)
-
-      if (profile) {
-        const { data: e } = await supabase
-          .from('enrollments')
-          .select('*')
-          .eq('training_id', params.id)
-          .eq('user_id', profile.id)
-          .maybeSingle()
-        setEnrollment(e)
+      // Restore completed materials from localStorage
+      if (enrollData) {
+        const saved = loadCompletedMaterials(enrollData.id)
+        // If progress > 0 but localStorage is empty, infer from progress %
+        const matList = materialsRes.data || []
+        if (saved.size === 0 && enrollData.progress > 0 && matList.length > 0) {
+          const completedCount = Math.round((enrollData.progress / 100) * matList.length)
+          for (let i = 0; i < Math.min(completedCount, matList.length); i++) {
+            saved.add(matList[i].id)
+          }
+          saveCompletedMaterials(enrollData.id, saved)
+        }
+        setCompletedMaterials(saved)
       }
 
       setLoading(false)
@@ -111,10 +130,15 @@ export default function TrainingDetailPage() {
     setActiveMaterial(material)
   }
 
-  const handleCompleteMaterial = async (materialId: string) => {
+  const handleCompleteMaterial = useCallback(async (materialId: string) => {
+    if (!enrollment) return
+
     const newCompleted = new Set(completedMaterials)
     newCompleted.add(materialId)
     setCompletedMaterials(newCompleted)
+
+    // Persist to localStorage immediately
+    saveCompletedMaterials(enrollment.id, newCompleted)
 
     // Calculate new progress
     const totalMaterials = materials.length
@@ -122,21 +146,55 @@ export default function TrainingDetailPage() {
     const newProgress = totalMaterials > 0 ? Math.round((completedCount / totalMaterials) * 100) : 0
     const newStatus = newProgress >= 100 ? 'completed' : 'in_progress'
 
-    // Update enrollment in Supabase
-    if (enrollment) {
-      const { data } = await supabase
-        .from('enrollments')
-        .update({ progress: newProgress, status: newStatus, updated_at: new Date().toISOString() })
-        .eq('id', enrollment.id)
-        .select()
-        .single()
-      
-      if (data) {
-        setEnrollment(data)
-      }
+    // Update enrollment in Supabase (without the non-existent updated_at column)
+    const { data, error } = await supabase
+      .from('enrollments')
+      .update({ 
+        progress: newProgress, 
+        status: newStatus,
+        ...(newStatus === 'completed' ? { completed_at: new Date().toISOString() } : {})
+      })
+      .eq('id', enrollment.id)
+      .select()
+      .single()
+    
+    if (error) {
+      toast.error("Failed to save progress: " + error.message)
+      // Revert local state on failure
+      newCompleted.delete(materialId)
+      setCompletedMaterials(new Set(newCompleted))
+      saveCompletedMaterials(enrollment.id, newCompleted)
+      return
+    }
+    
+    if (data) {
+      setEnrollment(data)
     }
 
-    toast.success("Material completed! Progress: " + newProgress + "%")
+    // Auto-generate certificate when training is completed
+    if (newStatus === 'completed' && profile) {
+      try {
+        const session = await supabase.auth.getSession()
+        const token = session.data.session?.access_token
+        const res = await fetch('/api/certificates/generate', {
+          method: 'POST',
+          headers: { 
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({ enrollment_id: enrollment.id })
+        })
+        if (res.ok) {
+          toast.success("🎉 Congratulations! You've completed this training and earned a certificate!", { duration: 5000 })
+        } else {
+          console.error('Certificate API error:', await res.text())
+        }
+      } catch (e) {
+        console.error('Certificate generation failed:', e)
+      }
+    } else {
+      toast.success("Material completed! Progress: " + newProgress + "%")
+    }
     setActiveMaterial(null)
 
     // Move to next material
@@ -147,7 +205,7 @@ export default function TrainingDetailPage() {
         setTimeout(() => setActiveMaterial(nextMaterial), 500)
       }
     }
-  }
+  }, [enrollment, completedMaterials, materials])
 
   if (loading) {
     return (
@@ -200,18 +258,18 @@ export default function TrainingDetailPage() {
           </div>
           <div className="flex-1 overflow-auto p-6 md:p-12">
             <div className="max-w-4xl mx-auto space-y-8">
-              {activeMaterial.type === 'video' && activeMaterial.content_url ? (
+              {activeMaterial.type === 'video' && activeMaterial.file_url ? (
                 <div className="aspect-video rounded-2xl overflow-hidden border border-border/50 bg-black">
                   <iframe 
-                    src={activeMaterial.content_url} 
+                    src={activeMaterial.file_url} 
                     className="w-full h-full" 
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     allowFullScreen 
                   />
                 </div>
-              ) : activeMaterial.type === 'pdf' && activeMaterial.content_url ? (
+              ) : activeMaterial.type === 'pdf' && activeMaterial.file_url ? (
                 <div className="aspect-[3/4] rounded-2xl overflow-hidden border border-border/50">
-                  <iframe src={activeMaterial.content_url} className="w-full h-full" />
+                  <iframe src={activeMaterial.file_url} className="w-full h-full" />
                 </div>
               ) : (
                 <div className="rounded-2xl border border-border/50 bg-card/40 p-8 md:p-12">
@@ -226,8 +284,8 @@ export default function TrainingDetailPage() {
                   </div>
                   <div className="prose prose-invert max-w-none">
                     <p className="text-muted-foreground leading-relaxed text-lg whitespace-pre-wrap">
-                      {activeMaterial.content_url 
-                        ? `This material is available at: ${activeMaterial.content_url}\n\nClick "Mark as Complete" when you have finished studying this material.`
+                      {activeMaterial.file_url 
+                        ? `This material is available at: ${activeMaterial.file_url}\n\nClick "Mark as Complete" when you have finished studying this material.`
                         : `Study material: "${activeMaterial.title}"\n\nThis is a ${activeMaterial.type} material for the course "${training.title}". Review the content carefully and click "Mark as Complete" when you are done.`
                       }
                     </p>
@@ -301,7 +359,7 @@ export default function TrainingDetailPage() {
           </div>
 
           <div className="relative aspect-video rounded-3xl overflow-hidden border border-border/50 shadow-2xl">
-            <img src={training.thumbnail_url || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=1200&auto=format&fit=crop'} alt={training.title} className="object-cover w-full h-full" />
+            <Image src={training.thumbnail_url || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=1200&auto=format&fit=crop'} alt={training.title} fill sizes="(max-width: 1024px) 100vw, 66vw" className="object-cover" priority />
           </div>
 
           <div ref={curriculumRef}>
@@ -483,4 +541,3 @@ export default function TrainingDetailPage() {
     </div>
   )
 }
-
