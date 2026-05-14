@@ -1,19 +1,8 @@
 "use client"
 
-import { useState } from "react"
-import { motion } from "framer-motion"
+import { useState, useEffect, useRef } from "react"
 import { 
-  ArrowLeft, 
-  Play, 
-  FileText, 
-  CheckCircle2, 
-  Clock, 
-  Globe, 
-  Users, 
-  Award, 
-  ChevronRight,
-  ShieldCheck,
-  Calendar
+  ArrowLeft, Play, FileText, CheckCircle2, Clock, Globe, Users, Award, ChevronRight, ShieldCheck, Calendar, Loader2, X, BookOpen
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -21,35 +10,264 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Progress } from "@/components/ui/progress"
 import { Card, CardContent } from "@/components/ui/card"
 import Link from "next/link"
-import { useParams } from "next/navigation"
+import { useParams, useRouter } from "next/navigation"
+import { supabase, Training, Material, Enrollment, Quiz } from "@/lib/supabase"
+import { useAuthStore } from "@/store/auth-store"
+import { toast } from "sonner"
 
 export default function TrainingDetailPage() {
   const params = useParams()
-  const [isEnrolled, setIsEnrolled] = useState(false)
+  const router = useRouter()
+  const { profile } = useAuthStore()
+  const [training, setTraining] = useState<Training | null>(null)
+  const [materials, setMaterials] = useState<Material[]>([])
+  const [enrollment, setEnrollment] = useState<Enrollment | null>(null)
+  const [quizzes, setQuizzes] = useState<Quiz[]>([])
+  const [enrollCount, setEnrollCount] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [enrolling, setEnrolling] = useState(false)
 
-  const training = {
-    id: params.id,
-    title: "Cybersecurity Awareness 2026",
-    description: "In an era of increasing digital complexity, cybersecurity is no longer just an IT concern—it's a fundamental business necessity. This course is designed to equip every employee with the knowledge and tools needed to recognize, prevent, and respond to modern cyber threats.",
-    thumbnail: "https://images.unsplash.com/photo-1550751827-4bd374c3f58b?q=80&w=1200&auto=format&fit=crop",
-    category: "Security",
-    duration: "4h 30m",
-    level: "Intermediate",
-    rating: 4.8,
-    students: 1240,
-    lastUpdated: "March 2026",
-    materials: [
-      { id: "1", title: "Introduction to Cybersecurity", type: "video", duration: "10:25", completed: true },
-      { id: "2", title: "Common Social Engineering Tactics", type: "video", duration: "15:40", completed: true },
-      { id: "3", title: "Password Best Practices Guide", type: "pdf", size: "2.4 MB", completed: false },
-      { id: "4", title: "Identifying Phishing Emails", type: "video", duration: "12:10", completed: false },
-      { id: "5", title: "Public Wi-Fi & VPN Safety", type: "video", duration: "08:55", completed: false },
-      { id: "6", title: "Module 1 Quiz", type: "quiz", questions: 10, completed: false },
-    ]
+  // Learning state
+  const [activeTab, setActiveTab] = useState("about")
+  const [activeMaterial, setActiveMaterial] = useState<Material | null>(null)
+  const [completedMaterials, setCompletedMaterials] = useState<Set<string>>(new Set())
+  const curriculumRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const fetchData = async () => {
+      const { data: t } = await supabase
+        .from('trainings')
+        .select('*')
+        .eq('id', params.id)
+        .single()
+      setTraining(t)
+
+      const { data: m } = await supabase
+        .from('materials')
+        .select('*')
+        .eq('training_id', params.id)
+        .order('order_index', { ascending: true })
+      setMaterials(m || [])
+
+      const { data: q } = await supabase
+        .from('quizzes')
+        .select('*, questions(*)')
+        .eq('training_id', params.id)
+      setQuizzes(q || [])
+
+      // Count total enrollments
+      const { count } = await supabase
+        .from('enrollments')
+        .select('*', { count: 'exact', head: true })
+        .eq('training_id', params.id)
+      setEnrollCount(count || 0)
+
+      if (profile) {
+        const { data: e } = await supabase
+          .from('enrollments')
+          .select('*')
+          .eq('training_id', params.id)
+          .eq('user_id', profile.id)
+          .maybeSingle()
+        setEnrollment(e)
+      }
+
+      setLoading(false)
+    }
+    fetchData()
+  }, [params.id, profile])
+
+  const handleEnroll = async () => {
+    if (!profile) return
+    setEnrolling(true)
+    const { data, error } = await supabase
+      .from('enrollments')
+      .insert({ training_id: params.id as string, user_id: profile.id, progress: 0, status: 'enrolled' })
+      .select()
+      .single()
+    
+    if (error) {
+      toast.error("Failed to enroll: " + error.message)
+    } else {
+      setEnrollment(data)
+      setEnrollCount(prev => prev + 1)
+      toast.success("Successfully enrolled!")
+    }
+    setEnrolling(false)
+  }
+
+  const handleContinueLearning = () => {
+    setActiveTab("curriculum")
+    setTimeout(() => {
+      curriculumRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 100)
+  }
+
+  const handleOpenMaterial = (material: Material) => {
+    if (!enrollment) {
+      toast.error("Please enroll first to access materials.")
+      return
+    }
+    setActiveMaterial(material)
+  }
+
+  const handleCompleteMaterial = async (materialId: string) => {
+    const newCompleted = new Set(completedMaterials)
+    newCompleted.add(materialId)
+    setCompletedMaterials(newCompleted)
+
+    // Calculate new progress
+    const totalMaterials = materials.length
+    const completedCount = newCompleted.size
+    const newProgress = totalMaterials > 0 ? Math.round((completedCount / totalMaterials) * 100) : 0
+    const newStatus = newProgress >= 100 ? 'completed' : 'in_progress'
+
+    // Update enrollment in Supabase
+    if (enrollment) {
+      const { data } = await supabase
+        .from('enrollments')
+        .update({ progress: newProgress, status: newStatus, updated_at: new Date().toISOString() })
+        .eq('id', enrollment.id)
+        .select()
+        .single()
+      
+      if (data) {
+        setEnrollment(data)
+      }
+    }
+
+    toast.success("Material completed! Progress: " + newProgress + "%")
+    setActiveMaterial(null)
+
+    // Move to next material
+    const currentIndex = materials.findIndex(m => m.id === materialId)
+    if (currentIndex < materials.length - 1) {
+      const nextMaterial = materials[currentIndex + 1]
+      if (!newCompleted.has(nextMaterial.id)) {
+        setTimeout(() => setActiveMaterial(nextMaterial), 500)
+      }
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="h-10 w-10 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    )
+  }
+
+  if (!training) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
+        <h2 className="text-2xl font-bold">Training not found</h2>
+        <Link href="/dashboard/trainings">
+          <Button className="mt-4">Back to Trainings</Button>
+        </Link>
+      </div>
+    )
   }
 
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      {/* Material Viewer Overlay */}
+      {activeMaterial && (
+        <div className="fixed inset-0 z-50 bg-background/95 backdrop-blur-xl flex flex-col animate-in fade-in duration-300">
+          <div className="h-16 border-b border-border/40 flex items-center justify-between px-6">
+            <div className="flex items-center gap-3">
+              <BookOpen className="h-5 w-5 text-primary" />
+              <div>
+                <h3 className="font-bold text-sm">{activeMaterial.title}</h3>
+                <p className="text-xs text-muted-foreground capitalize">{activeMaterial.type} • {training.title}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <Button 
+                onClick={() => handleCompleteMaterial(activeMaterial.id)}
+                className="rounded-full shadow-lg shadow-primary/20"
+                disabled={completedMaterials.has(activeMaterial.id)}
+              >
+                {completedMaterials.has(activeMaterial.id) ? (
+                  <><CheckCircle2 className="mr-2 h-4 w-4" /> Completed</>
+                ) : (
+                  <><CheckCircle2 className="mr-2 h-4 w-4" /> Mark as Complete</>
+                )}
+              </Button>
+              <Button variant="ghost" size="icon" onClick={() => setActiveMaterial(null)} className="rounded-full">
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+          </div>
+          <div className="flex-1 overflow-auto p-6 md:p-12">
+            <div className="max-w-4xl mx-auto space-y-8">
+              {activeMaterial.type === 'video' && activeMaterial.content_url ? (
+                <div className="aspect-video rounded-2xl overflow-hidden border border-border/50 bg-black">
+                  <iframe 
+                    src={activeMaterial.content_url} 
+                    className="w-full h-full" 
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen 
+                  />
+                </div>
+              ) : activeMaterial.type === 'pdf' && activeMaterial.content_url ? (
+                <div className="aspect-[3/4] rounded-2xl overflow-hidden border border-border/50">
+                  <iframe src={activeMaterial.content_url} className="w-full h-full" />
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-border/50 bg-card/40 p-8 md:p-12">
+                  <div className="flex items-center gap-4 mb-8">
+                    <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
+                      {activeMaterial.type === 'video' ? <Play className="h-7 w-7 text-primary" /> : <FileText className="h-7 w-7 text-primary" />}
+                    </div>
+                    <div>
+                      <h2 className="text-2xl font-bold font-heading">{activeMaterial.title}</h2>
+                      <p className="text-sm text-muted-foreground capitalize">{activeMaterial.type}</p>
+                    </div>
+                  </div>
+                  <div className="prose prose-invert max-w-none">
+                    <p className="text-muted-foreground leading-relaxed text-lg whitespace-pre-wrap">
+                      {activeMaterial.content_url 
+                        ? `This material is available at: ${activeMaterial.content_url}\n\nClick "Mark as Complete" when you have finished studying this material.`
+                        : `Study material: "${activeMaterial.title}"\n\nThis is a ${activeMaterial.type} material for the course "${training.title}". Review the content carefully and click "Mark as Complete" when you are done.`
+                      }
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Navigation between materials */}
+              <div className="flex items-center justify-between pt-4">
+                {(() => {
+                  const currentIdx = materials.findIndex(m => m.id === activeMaterial.id)
+                  const prevMaterial = currentIdx > 0 ? materials[currentIdx - 1] : null
+                  const nextMaterial = currentIdx < materials.length - 1 ? materials[currentIdx + 1] : null
+                  return (
+                    <>
+                      <Button 
+                        variant="outline" 
+                        onClick={() => prevMaterial && setActiveMaterial(prevMaterial)}
+                        disabled={!prevMaterial}
+                        className="rounded-full"
+                      >
+                        <ArrowLeft className="mr-2 h-4 w-4" /> Previous
+                      </Button>
+                      <span className="text-sm text-muted-foreground">{currentIdx + 1} / {materials.length}</span>
+                      <Button 
+                        onClick={() => nextMaterial && setActiveMaterial(nextMaterial)}
+                        disabled={!nextMaterial}
+                        className="rounded-full"
+                      >
+                        Next <ChevronRight className="ml-2 h-4 w-4" />
+                      </Button>
+                    </>
+                  )
+                })()}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex items-center gap-4">
         <Link href="/dashboard/trainings">
           <Button variant="ghost" size="icon" className="rounded-full border-border/50 bg-card/50">
@@ -66,118 +284,129 @@ export default function TrainingDetailPage() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Left Column: Content */}
         <div className="lg:col-span-2 space-y-8">
           <div className="space-y-4">
             <div className="flex flex-wrap gap-2">
-              <Badge className="bg-primary/10 text-primary hover:bg-primary/20 border-primary/20">{training.category}</Badge>
-              <Badge variant="outline" className="border-border/50">{training.level}</Badge>
+              <Badge className="bg-primary/10 text-primary hover:bg-primary/20 border-primary/20">{training.category || 'General'}</Badge>
+              {training.tags?.map(tag => (
+                <Badge key={tag} variant="outline" className="border-border/50">{tag}</Badge>
+              ))}
             </div>
             <h1 className="text-4xl md:text-5xl font-bold font-heading tracking-tight">{training.title}</h1>
             <div className="flex flex-wrap items-center gap-6 text-sm text-muted-foreground">
-              <div className="flex items-center gap-2">
-                <Clock className="h-4 w-4" />
-                {training.duration}
-              </div>
-              <div className="flex items-center gap-2">
-                <Users className="h-4 w-4" />
-                {training.students} students
-              </div>
-              <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4" />
-                Updated {training.lastUpdated}
-              </div>
-              <div className="flex items-center gap-2">
-                <Globe className="h-4 w-4" />
-                English
-              </div>
+              <div className="flex items-center gap-2"><Clock className="h-4 w-4" />{materials.length} materials</div>
+              <div className="flex items-center gap-2"><Users className="h-4 w-4" />{enrollCount} students</div>
+              <div className="flex items-center gap-2"><Calendar className="h-4 w-4" />Updated {new Date(training.updated_at).toLocaleDateString('en', { month: 'short', year: 'numeric' })}</div>
             </div>
           </div>
 
           <div className="relative aspect-video rounded-3xl overflow-hidden border border-border/50 shadow-2xl">
-            <img 
-              src={training.thumbnail} 
-              alt={training.title}
-              className="object-cover w-full h-full"
-            />
-            <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
-              <Button size="lg" className="rounded-full h-16 w-16 bg-primary hover:bg-primary/90 text-primary-foreground shadow-xl shadow-primary/30">
-                <Play className="h-8 w-8 fill-current" />
-              </Button>
-            </div>
+            <img src={training.thumbnail_url || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=1200&auto=format&fit=crop'} alt={training.title} className="object-cover w-full h-full" />
           </div>
 
-          <Tabs defaultValue="about" className="w-full">
-            <TabsList className="bg-muted/50 border border-border/50 p-1">
-              <TabsTrigger value="about" className="rounded-md">About</TabsTrigger>
-              <TabsTrigger value="curriculum" className="rounded-md">Curriculum</TabsTrigger>
-              <TabsTrigger value="reviews" className="rounded-md">Reviews</TabsTrigger>
-            </TabsList>
-            <TabsContent value="about" className="mt-6 space-y-6">
-              <div className="space-y-4">
-                <h3 className="text-2xl font-bold font-heading">Course Description</h3>
-                <p className="text-muted-foreground leading-relaxed text-lg">
-                  {training.description}
-                </p>
-              </div>
-              <div className="grid sm:grid-cols-2 gap-4">
-                {[
-                  "Understanding the threat landscape",
-                  "Identifying phishing attempts",
-                  "Secure remote working practices",
-                  "Password management and MFA",
-                  "Physical security in the office",
-                  "Data protection and GDPR"
-                ].map((item, i) => (
-                  <div key={i} className="flex items-center gap-3 p-3 rounded-xl bg-muted/30 border border-border/40">
-                    <ShieldCheck className="h-5 w-5 text-primary shrink-0" />
-                    <span className="text-sm font-medium">{item}</span>
-                  </div>
-                ))}
-              </div>
-            </TabsContent>
-            <TabsContent value="curriculum" className="mt-6">
-              <div className="space-y-3">
-                {training.materials.map((material, index) => (
-                  <div 
-                    key={material.id} 
-                    className="flex items-center justify-between p-4 rounded-2xl bg-card/40 border border-border/50 hover:border-primary/30 transition-all group"
-                  >
-                    <div className="flex items-center gap-4">
-                      <div className="w-10 h-10 rounded-xl bg-muted/50 flex items-center justify-center group-hover:bg-primary/10 transition-colors">
-                        {material.type === "video" && <Play className="h-5 w-5 text-muted-foreground group-hover:text-primary" />}
-                        {material.type === "pdf" && <FileText className="h-5 w-5 text-muted-foreground group-hover:text-primary" />}
-                        {material.type === "quiz" && <Award className="h-5 w-5 text-muted-foreground group-hover:text-primary" />}
+          <div ref={curriculumRef}>
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+              <TabsList className="bg-muted/50 border border-border/50 p-1">
+                <TabsTrigger value="about" className="rounded-md">About</TabsTrigger>
+                <TabsTrigger value="curriculum" className="rounded-md">Curriculum ({materials.length})</TabsTrigger>
+                {quizzes.length > 0 && (
+                  <TabsTrigger value="quizzes" className="rounded-md">Quizzes ({quizzes.length})</TabsTrigger>
+                )}
+              </TabsList>
+              <TabsContent value="about" className="mt-6 space-y-6">
+                <div className="space-y-4">
+                  <h3 className="text-2xl font-bold font-heading">Course Description</h3>
+                  <p className="text-muted-foreground leading-relaxed text-lg">{training.description}</p>
+                </div>
+              </TabsContent>
+              <TabsContent value="curriculum" className="mt-6">
+                <div className="space-y-3">
+                  {materials.map((material, index) => {
+                    const isCompleted = completedMaterials.has(material.id)
+                    const isLocked = !enrollment
+                    return (
+                      <button
+                        key={material.id}
+                        onClick={() => handleOpenMaterial(material)}
+                        disabled={isLocked}
+                        className={`w-full flex items-center justify-between p-4 rounded-2xl border transition-all group text-left ${
+                          isCompleted 
+                            ? 'bg-green-500/5 border-green-500/20 hover:border-green-500/40'
+                            : isLocked 
+                              ? 'bg-card/20 border-border/30 opacity-60 cursor-not-allowed'
+                              : 'bg-card/40 border-border/50 hover:border-primary/30 cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center gap-4">
+                          <div className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors ${
+                            isCompleted 
+                              ? 'bg-green-500/10' 
+                              : 'bg-muted/50 group-hover:bg-primary/10'
+                          }`}>
+                            {isCompleted ? (
+                              <CheckCircle2 className="h-5 w-5 text-green-500" />
+                            ) : material.type === "video" ? (
+                              <Play className="h-5 w-5 text-muted-foreground group-hover:text-primary" />
+                            ) : (
+                              <FileText className="h-5 w-5 text-muted-foreground group-hover:text-primary" />
+                            )}
+                          </div>
+                          <div>
+                            <h4 className={`font-medium ${isCompleted ? 'text-green-400' : ''}`}>{material.title}</h4>
+                            <p className="text-xs text-muted-foreground capitalize">{material.type}</p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {isCompleted && (
+                            <Badge className="bg-green-500/10 text-green-500 border-green-500/20 text-xs">Done</Badge>
+                          )}
+                          {!isLocked && !isCompleted && (
+                            <ChevronRight className="h-4 w-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                          )}
+                        </div>
+                      </button>
+                    )
+                  })}
+                  {materials.length === 0 && (
+                    <div className="text-center py-12 text-muted-foreground">No materials available yet.</div>
+                  )}
+                </div>
+              </TabsContent>
+              {quizzes.length > 0 && (
+                <TabsContent value="quizzes" className="mt-6">
+                  <div className="space-y-3">
+                    {quizzes.map((quiz) => (
+                      <div key={quiz.id} className="flex items-center justify-between p-4 rounded-2xl bg-card/40 border border-border/50 hover:border-primary/30 transition-all group">
+                        <div className="flex items-center gap-4">
+                          <div className="w-10 h-10 rounded-xl bg-muted/50 flex items-center justify-center group-hover:bg-primary/10 transition-colors">
+                            <Award className="h-5 w-5 text-muted-foreground group-hover:text-primary" />
+                          </div>
+                          <div>
+                            <h4 className="font-medium">{quiz.title}</h4>
+                            <p className="text-xs text-muted-foreground">{quiz.questions?.length || 0} questions • {quiz.timer_minutes}min • Pass: {quiz.passing_grade}%</p>
+                          </div>
+                        </div>
+                        {enrollment && (
+                          <Link href={`/dashboard/quiz/${quiz.id}`}>
+                            <Button variant="ghost" size="sm" className="opacity-0 group-hover:opacity-100 transition-opacity">
+                              Take Quiz
+                            </Button>
+                          </Link>
+                        )}
                       </div>
-                      <div>
-                        <h4 className="font-medium">{material.title}</h4>
-                        <p className="text-xs text-muted-foreground">
-                          {material.type === "video" && material.duration}
-                          {material.type === "pdf" && material.size}
-                          {material.type === "quiz" && `${material.questions} questions`}
-                        </p>
-                      </div>
-                    </div>
-                    {material.completed ? (
-                      <CheckCircle2 className="h-6 w-6 text-green-500" />
-                    ) : (
-                      <Button variant="ghost" size="sm" className="opacity-0 group-hover:opacity-100 transition-opacity">
-                        Start
-                      </Button>
-                    )}
+                    ))}
                   </div>
-                ))}
-              </div>
-            </TabsContent>
-          </Tabs>
+                </TabsContent>
+              )}
+            </Tabs>
+          </div>
         </div>
 
-        {/* Right Column: Sticky Card */}
         <div className="lg:col-span-1">
           <div className="sticky top-24 space-y-6">
             <Card className="border-border/50 bg-card/60 backdrop-blur-xl shadow-2xl overflow-hidden">
               <CardContent className="p-6 space-y-6">
-                {!isEnrolled ? (
+                {!enrollment ? (
                   <>
                     <div className="space-y-2">
                       <p className="text-sm font-medium text-muted-foreground">This course is</p>
@@ -185,8 +414,10 @@ export default function TrainingDetailPage() {
                     </div>
                     <Button 
                       className="w-full h-12 rounded-full text-lg font-bold shadow-xl shadow-primary/20" 
-                      onClick={() => setIsEnrolled(true)}
+                      onClick={handleEnroll}
+                      disabled={enrolling}
                     >
+                      {enrolling && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                       Enroll Now
                     </Button>
                     <p className="text-xs text-center text-muted-foreground">Full lifetime access. Start learning today.</p>
@@ -197,15 +428,34 @@ export default function TrainingDetailPage() {
                       <div className="flex justify-between items-end">
                         <div>
                           <p className="text-sm font-medium text-muted-foreground">Your Progress</p>
-                          <p className="text-2xl font-bold font-heading">33% Complete</p>
+                          <p className="text-2xl font-bold font-heading">{enrollment.progress}% Complete</p>
                         </div>
-                        <span className="text-xs font-bold text-primary">2/6 lessons</span>
+                        <Badge className={enrollment.status === 'completed' ? 'bg-green-500/10 text-green-500' : 'bg-primary/10 text-primary'}>
+                          {enrollment.status.replace('_', ' ')}
+                        </Badge>
                       </div>
-                      <Progress value={33} className="h-2 bg-muted" />
+                      <Progress value={enrollment.progress} className="h-2 bg-muted" />
+                      <p className="text-xs text-muted-foreground">
+                        {completedMaterials.size} of {materials.length} materials completed
+                      </p>
                     </div>
-                    <Button className="w-full h-12 rounded-full text-lg font-bold">
-                      Continue Learning
-                    </Button>
+                    {enrollment.status !== 'completed' && (
+                      <Button 
+                        className="w-full h-12 rounded-full text-lg font-bold shadow-lg shadow-primary/20"
+                        onClick={handleContinueLearning}
+                      >
+                        <Play className="mr-2 h-5 w-5" />
+                        Continue Learning
+                      </Button>
+                    )}
+                    {enrollment.status === 'completed' && quizzes.length > 0 && (
+                      <Link href={`/dashboard/quiz/${quizzes[0].id}`} className="block">
+                        <Button className="w-full h-12 rounded-full text-lg font-bold" variant="outline">
+                          <Award className="mr-2 h-5 w-5" />
+                          Take Quiz
+                        </Button>
+                      </Link>
+                    )}
                   </>
                 )}
                 
@@ -213,9 +463,9 @@ export default function TrainingDetailPage() {
                   <h4 className="font-bold">This course includes:</h4>
                   <ul className="space-y-3">
                     {[
-                      { icon: Play, text: "4.5 hours on-demand video" },
-                      { icon: FileText, text: "12 downloadable resources" },
-                      { icon: ShieldCheck, text: "Access on mobile and TV" },
+                      { icon: Play, text: `${materials.filter(m => m.type === 'video').length} video materials` },
+                      { icon: FileText, text: `${materials.filter(m => m.type !== 'video').length} documents/PDFs` },
+                      { icon: ShieldCheck, text: `${quizzes.length} quiz assessment${quizzes.length !== 1 ? 's' : ''}` },
                       { icon: Award, text: "Certificate of completion" }
                     ].map((item, i) => (
                       <li key={i} className="flex items-center gap-3 text-sm text-muted-foreground">
@@ -227,24 +477,10 @@ export default function TrainingDetailPage() {
                 </div>
               </CardContent>
             </Card>
-
-            <Card className="border-border/50 bg-card/60 backdrop-blur-xl">
-              <CardContent className="p-6">
-                <h4 className="font-bold mb-4">Instructor</h4>
-                <div className="flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-full bg-primary/20 flex items-center justify-center text-primary font-bold">
-                    JS
-                  </div>
-                  <div>
-                    <h5 className="font-medium">Jason Statham</h5>
-                    <p className="text-xs text-muted-foreground">Chief Security Officer</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
           </div>
         </div>
       </div>
     </div>
   )
 }
+

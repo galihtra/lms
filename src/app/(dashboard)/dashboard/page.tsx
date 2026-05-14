@@ -1,15 +1,85 @@
 "use client"
 
+import { useEffect, useState } from "react"
+import Link from "next/link"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Progress } from "@/components/ui/progress"
-import { BookOpen, CheckCircle, Clock, TrendingUp } from "lucide-react"
+import { BookOpen, CheckCircle, Clock, TrendingUp, ArrowRight } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { supabase, Enrollment, Schedule } from "@/lib/supabase"
+import { useAuthStore } from "@/store/auth-store"
 
 export default function DashboardPage() {
+  const { profile } = useAuthStore()
+  const [enrollments, setEnrollments] = useState<Enrollment[]>([])
+  const [schedules, setSchedules] = useState<Schedule[]>([])
+  const [stats, setStats] = useState({ inProgress: 0, completed: 0, avgScore: 0 })
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    if (!profile) return
+
+    const fetchData = async () => {
+      // Fetch enrollments with training info
+      const { data: enrollData } = await supabase
+        .from('enrollments')
+        .select('*, training:trainings(*)')
+        .eq('user_id', profile.id)
+        .order('enrolled_at', { ascending: false })
+
+      setEnrollments(enrollData || [])
+
+      // Calculate stats
+      const inProgress = (enrollData || []).filter(e => e.status === 'in_progress' || e.status === 'enrolled').length
+      const completed = (enrollData || []).filter(e => e.status === 'completed').length
+
+      // Fetch avg quiz score
+      const { data: attempts } = await supabase
+        .from('quiz_attempts')
+        .select('score')
+        .eq('user_id', profile.id)
+        .eq('status', 'passed')
+      
+      const avgScore = attempts && attempts.length > 0 
+        ? Math.round(attempts.reduce((sum, a) => sum + a.score, 0) / attempts.length)
+        : 0
+
+      setStats({ inProgress, completed, avgScore })
+
+      // Fetch upcoming schedules
+      const { data: schedData } = await supabase
+        .from('schedules')
+        .select('*, training:trainings(title, category)')
+        .gte('start_time', new Date().toISOString())
+        .order('start_time', { ascending: true })
+        .limit(4)
+
+      setSchedules(schedData || [])
+      setLoading(false)
+    }
+
+    fetchData()
+  }, [profile])
+
+  if (loading) {
+    return (
+      <div className="space-y-8 animate-in fade-in duration-500">
+        <div className="h-8 w-48 bg-muted rounded animate-pulse" />
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {[1, 2, 3, 4].map(i => (
+            <div key={i} className="h-28 bg-muted rounded-xl animate-pulse" />
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  const activeEnrollments = enrollments.filter(e => e.status === 'in_progress' || e.status === 'enrolled')
+
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
       <div>
         <h1 className="text-3xl font-bold tracking-tight font-heading">Dashboard</h1>
-        <p className="text-muted-foreground mt-1">Welcome back, here's your learning overview.</p>
+        <p className="text-muted-foreground mt-1">Welcome back, here&apos;s your learning overview.</p>
       </div>
 
       {/* Stats Cards */}
@@ -20,8 +90,8 @@ export default function DashboardPage() {
             <Clock className="h-4 w-4 text-primary" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">3 Courses</div>
-            <p className="text-xs text-muted-foreground mt-1">2 deadlines this week</p>
+            <div className="text-2xl font-bold">{stats.inProgress} Course{stats.inProgress !== 1 ? 's' : ''}</div>
+            <p className="text-xs text-muted-foreground mt-1">Keep going!</p>
           </CardContent>
         </Card>
         <Card className="bg-card hover:bg-muted/50 transition-colors border-border/50">
@@ -30,18 +100,18 @@ export default function DashboardPage() {
             <CheckCircle className="h-4 w-4 text-green-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">12 Courses</div>
-            <p className="text-xs text-muted-foreground mt-1">+4 from last month</p>
+            <div className="text-2xl font-bold">{stats.completed} Course{stats.completed !== 1 ? 's' : ''}</div>
+            <p className="text-xs text-muted-foreground mt-1">Great progress!</p>
           </CardContent>
         </Card>
         <Card className="bg-card hover:bg-muted/50 transition-colors border-border/50">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium">Learning Hours</CardTitle>
+            <CardTitle className="text-sm font-medium">Total Enrollments</CardTitle>
             <BookOpen className="h-4 w-4 text-indigo-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">48.5h</div>
-            <p className="text-xs text-muted-foreground mt-1">+12h this month</p>
+            <div className="text-2xl font-bold">{enrollments.length}</div>
+            <p className="text-xs text-muted-foreground mt-1">All-time courses</p>
           </CardContent>
         </Card>
         <Card className="bg-card hover:bg-muted/50 transition-colors border-border/50">
@@ -50,8 +120,8 @@ export default function DashboardPage() {
             <TrendingUp className="h-4 w-4 text-rose-500" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">92%</div>
-            <p className="text-xs text-muted-foreground mt-1">Top 15% in company</p>
+            <div className="text-2xl font-bold">{stats.avgScore > 0 ? `${stats.avgScore}%` : 'N/A'}</div>
+            <p className="text-xs text-muted-foreground mt-1">{stats.avgScore >= 80 ? 'Excellent!' : stats.avgScore > 0 ? 'Keep improving!' : 'Take a quiz'}</p>
           </CardContent>
         </Card>
       </div>
@@ -59,85 +129,91 @@ export default function DashboardPage() {
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-7">
         {/* Active Trainings */}
         <Card className="lg:col-span-4 border-border/50">
-          <CardHeader>
-            <CardTitle>Active Trainings</CardTitle>
-            <CardDescription>Continue where you left off.</CardDescription>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle>Active Trainings</CardTitle>
+              <CardDescription>Continue where you left off.</CardDescription>
+            </div>
+            <Link href="/dashboard/trainings">
+              <Button variant="ghost" size="sm" className="text-primary">
+                View All <ArrowRight className="ml-1 h-4 w-4" />
+              </Button>
+            </Link>
           </CardHeader>
           <CardContent className="space-y-6">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-medium">Cybersecurity Awareness 2026</span>
-                <span className="text-sm text-muted-foreground">75%</span>
+            {activeEnrollments.length === 0 ? (
+              <div className="text-center py-8">
+                <BookOpen className="h-10 w-10 text-muted-foreground/30 mx-auto mb-3" />
+                <p className="text-muted-foreground">No active trainings yet.</p>
+                <Link href="/dashboard/trainings">
+                  <Button variant="outline" size="sm" className="mt-3">Browse Trainings</Button>
+                </Link>
               </div>
-              <div className="w-full bg-muted rounded-full h-2">
-                <div className="bg-primary h-2 rounded-full" style={{ width: '75%' }}></div>
-              </div>
-              <p className="text-xs text-muted-foreground">Last accessed 2 hours ago</p>
-            </div>
-            
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-medium">Advanced React Patterns</span>
-                <span className="text-sm text-muted-foreground">30%</span>
-              </div>
-              <div className="w-full bg-muted rounded-full h-2">
-                <div className="bg-indigo-500 h-2 rounded-full" style={{ width: '30%' }}></div>
-              </div>
-              <p className="text-xs text-muted-foreground">Due in 5 days</p>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-medium">Company Code of Conduct</span>
-                <span className="text-sm text-muted-foreground">10%</span>
-              </div>
-              <div className="w-full bg-muted rounded-full h-2">
-                <div className="bg-rose-500 h-2 rounded-full" style={{ width: '10%' }}></div>
-              </div>
-              <p className="text-xs text-muted-foreground">Due in 2 weeks</p>
-            </div>
+            ) : (
+              activeEnrollments.slice(0, 3).map((enrollment) => (
+                <div key={enrollment.id} className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Link href={`/dashboard/trainings/${enrollment.training_id}`} className="font-medium hover:text-primary transition-colors">
+                      {enrollment.training?.title || 'Untitled Training'}
+                    </Link>
+                    <span className="text-sm text-muted-foreground">{enrollment.progress}%</span>
+                  </div>
+                  <div className="w-full bg-muted rounded-full h-2">
+                    <div 
+                      className="bg-primary h-2 rounded-full transition-all duration-500" 
+                      style={{ width: `${enrollment.progress}%` }} 
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Enrolled {new Date(enrollment.enrolled_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  </p>
+                </div>
+              ))
+            )}
           </CardContent>
         </Card>
 
         {/* Upcoming Schedules */}
         <Card className="lg:col-span-3 border-border/50">
-          <CardHeader>
-            <CardTitle>Upcoming Schedules</CardTitle>
-            <CardDescription>Live sessions and deadlines.</CardDescription>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle>Upcoming Schedules</CardTitle>
+              <CardDescription>Live sessions and deadlines.</CardDescription>
+            </div>
+            <Link href="/dashboard/schedules">
+              <Button variant="ghost" size="sm" className="text-primary">
+                View All <ArrowRight className="ml-1 h-4 w-4" />
+              </Button>
+            </Link>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex items-start gap-4 p-3 rounded-lg bg-muted/50 border border-border/50">
-              <div className="flex flex-col items-center justify-center bg-background rounded-md px-3 py-2 border border-border/50 min-w-[3.5rem]">
-                <span className="text-xs font-bold text-primary uppercase">May</span>
-                <span className="text-lg font-bold">15</span>
+            {schedules.length === 0 ? (
+              <div className="text-center py-8">
+                <Clock className="h-10 w-10 text-muted-foreground/30 mx-auto mb-3" />
+                <p className="text-muted-foreground">No upcoming schedules.</p>
               </div>
-              <div>
-                <h4 className="font-medium text-sm">System Architecture Live Q&A</h4>
-                <p className="text-xs text-muted-foreground mt-1">10:00 AM - 11:30 AM • Zoom</p>
-              </div>
-            </div>
-
-            <div className="flex items-start gap-4 p-3 rounded-lg bg-muted/50 border border-border/50">
-              <div className="flex flex-col items-center justify-center bg-background rounded-md px-3 py-2 border border-border/50 min-w-[3.5rem]">
-                <span className="text-xs font-bold text-primary uppercase">May</span>
-                <span className="text-lg font-bold">18</span>
-              </div>
-              <div>
-                <h4 className="font-medium text-sm">React patterns Quiz Deadline</h4>
-                <p className="text-xs text-muted-foreground mt-1">Before 11:59 PM</p>
-              </div>
-            </div>
-
-            <div className="flex items-start gap-4 p-3 rounded-lg bg-muted/50 border border-border/50">
-              <div className="flex flex-col items-center justify-center bg-background rounded-md px-3 py-2 border border-border/50 min-w-[3.5rem]">
-                <span className="text-xs font-bold text-primary uppercase">May</span>
-                <span className="text-lg font-bold">22</span>
-              </div>
-              <div>
-                <h4 className="font-medium text-sm">Quarterly Townhall & Compliance</h4>
-                <p className="text-xs text-muted-foreground mt-1">2:00 PM - 4:00 PM • Main Hall</p>
-              </div>
-            </div>
+            ) : (
+              schedules.map((schedule) => {
+                const date = new Date(schedule.start_time)
+                return (
+                  <div key={schedule.id} className="flex items-start gap-4 p-3 rounded-lg bg-muted/50 border border-border/50">
+                    <div className="flex flex-col items-center justify-center bg-background rounded-md px-3 py-2 border border-border/50 min-w-[3.5rem]">
+                      <span className="text-xs font-bold text-primary uppercase">
+                        {date.toLocaleDateString('en', { month: 'short' })}
+                      </span>
+                      <span className="text-lg font-bold">{date.getDate()}</span>
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="font-medium text-sm truncate">{schedule.training?.title || 'Untitled'}</h4>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        {date.toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' })}
+                        {schedule.location && ` • ${schedule.location}`}
+                      </p>
+                    </div>
+                  </div>
+                )
+              })
+            )}
           </CardContent>
         </Card>
       </div>
